@@ -117,6 +117,19 @@ class CreativeBrief(BaseModel):
     assumptions: list[str] = Field(default_factory=list)
 
 
+class DialogueTurn(BaseModel):
+    speaker: str
+    text: str
+
+    def get(self, key: str, default: str | None = None) -> str | None:
+        """Keep existing production prompt builders dict-compatible."""
+        value = getattr(self, key, None)
+        return value if value is not None else default
+
+    def values(self) -> tuple[str, str]:
+        return (self.speaker, self.text)
+
+
 class ScriptBeat(BaseModel):
     sequence: int = Field(ge=1)
     title: str
@@ -125,7 +138,7 @@ class ScriptBeat(BaseModel):
     emotional_state: str
     duration_seconds: float = Field(gt=0)
     narration: str | None = None
-    dialogue: list[dict[str, str]] = Field(default_factory=list)
+    dialogue: list[DialogueTurn] = Field(default_factory=list)
     character_names: list[str] = Field(default_factory=list)
     location_name: str | None = None
     prop_names: list[str] = Field(default_factory=list)

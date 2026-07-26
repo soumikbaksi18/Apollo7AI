@@ -132,6 +132,15 @@ NEXT_ACTION: dict[ProductionStage, str] = {
     ProductionStage.NEEDS_ATTENTION: "Resolve the flagged production issue.",
 }
 
+GATE_ADVANCE_ACTION: dict[ApprovalGate, str] = {
+    ApprovalGate.BRIEF: "Orpheus is preparing the timed screenplay.",
+    ApprovalGate.SCRIPT: "Orpheus is preparing the cast and visual world.",
+    ApprovalGate.WORLD: "Orpheus is preparing the voice performances.",
+    ApprovalGate.VOICE: "Orpheus is preparing the storyboard.",
+    ApprovalGate.STORYBOARD: "Orpheus is starting cinematic motion generation.",
+    ApprovalGate.FINAL_CUT: "Orpheus is locking the delivery master.",
+}
+
 
 def _payload_hash(payload: dict[str, Any]) -> str:
     encoded = json.dumps(
@@ -298,6 +307,20 @@ class CinematicProductionService:
         stage = ProductionStage(project.production_stage)
         profile = project.production_profile or {}
         next_action = NEXT_ACTION[stage]
+        pending_gate = STAGE_GATE.get(stage)
+        active_gate_task = next(
+            (
+                task
+                for task in tasks
+                if pending_gate is not None
+                and task.operation == f"advance_{pending_gate.value}_gate"
+                and task.status in {"queued", "running"}
+            ),
+            None,
+        )
+        if active_gate_task is not None and pending_gate is not None:
+            next_action = GATE_ADVANCE_ACTION[pending_gate]
+            pending_gate = None
         if stage == ProductionStage.STORYBOARD_REVIEW and profile.get(
             "remote_anchor_review"
         ):
@@ -310,7 +333,7 @@ class CinematicProductionService:
             title=project.title,
             status=str(project.status),
             stage=stage,
-            pending_gate=STAGE_GATE.get(stage),
+            pending_gate=pending_gate,
             next_action=next_action,
             progress=STAGE_PROGRESS[stage],
             target_duration_seconds=project.target_duration_seconds or 45,
@@ -356,7 +379,12 @@ class CinematicProductionService:
         notes: str | None = None,
         artifact_ids: list[UUID] | None = None,
     ) -> CinematicProjectResponse:
-        project = await self._get_owned(session, project_id, owner_id)
+        project = await self._get_owned(
+            session,
+            project_id,
+            owner_id,
+            for_update=True,
+        )
         stage = ProductionStage(project.production_stage)
         expected_stage = GATE_STAGE[gate]
         if stage != expected_stage:
@@ -428,6 +456,71 @@ class CinematicProductionService:
         await self._advance_autopilot_until_blocked(session, project)
         await session.flush()
         return await self.snapshot(session, project.id, owner_id)
+
+    async def queue_gate_approval(
+        self,
+        session: AsyncSession,
+        project_id: UUID,
+        owner_id: str,
+        gate: ApprovalGate,
+        *,
+        notes: str | None = None,
+        artifact_ids: list[UUID] | None = None,
+    ) -> tuple[CinematicProjectResponse, UUID]:
+        project = await self._get_owned(
+            session,
+            project_id,
+            owner_id,
+            for_update=True,
+        )
+        stage = ProductionStage(project.production_stage)
+        expected_stage = GATE_STAGE[gate]
+        if stage != expected_stage:
+            raise AppError(
+                code="INVALID_PRODUCTION_GATE",
+                message=f"{gate.value} cannot be decided during {stage.value}.",
+                status_code=409,
+                details={
+                    "current_stage": stage.value,
+                    "expected_stage": expected_stage.value,
+                },
+            )
+
+        operation = f"advance_{gate.value}_gate"
+        existing_result = await session.execute(
+            select(ProductionTaskORM)
+            .where(
+                ProductionTaskORM.project_id == project.id,
+                ProductionTaskORM.operation == operation,
+                ProductionTaskORM.status.in_({"queued", "running"}),
+            )
+            .order_by(ProductionTaskORM.created_at.desc())
+            .limit(1)
+        )
+        existing = existing_result.scalar_one_or_none()
+        if existing is not None:
+            return await self.snapshot(session, project.id, owner_id), existing.id
+
+        task = ProductionTaskORM(
+            project_id=project.id,
+            stage=stage,
+            operation=operation,
+            status="queued",
+            provider="openai",
+            purpose="orchestration",
+            idempotency_key=f"{project.id}:{operation}:{uuid4()}",
+            input_payload={
+                "gate": gate.value,
+                "notes": notes,
+                "artifact_ids": [
+                    str(artifact_id) for artifact_id in (artifact_ids or [])
+                ],
+            },
+            output_payload={},
+        )
+        session.add(task)
+        await session.flush()
+        return await self.snapshot(session, project.id, owner_id), task.id
 
     async def revise_artifact(
         self,
@@ -1398,7 +1491,9 @@ class CinematicProductionService:
                 session, project.id, ArtifactKind.SCRIPT
             )
             await self._create_world(session, project, script)
-            target = ProductionStage.WORLD_REVIEW
+            await self._approve_generated_world(session, project)
+            await self._create_voices(session, project)
+            target = ProductionStage.VOICE_REVIEW
         elif gate == ApprovalGate.WORLD:
             await self._create_voices(session, project)
             target = ProductionStage.VOICE_REVIEW
@@ -1456,6 +1551,42 @@ class CinematicProductionService:
             to_stage=target,
             payload={"gate": gate.value},
         )
+
+    async def _approve_generated_world(
+        self,
+        session: AsyncSession,
+        project: ProjectORM,
+    ) -> None:
+        """Lock generated world assets without stopping at a separate review gate."""
+        await self._ensure_gate_ready(session, project, ApprovalGate.WORLD)
+        artifacts = [
+            item
+            for item in await self._latest_artifacts(session, project.id)
+            if ArtifactKind(item.kind) in GATE_KINDS[ApprovalGate.WORLD]
+        ]
+        if not artifacts:
+            raise AppError(
+                code="GATE_HAS_NO_ARTIFACTS",
+                message="Character and world generation produced no reviewable assets.",
+                status_code=409,
+            )
+
+        for artifact in artifacts:
+            artifact.state = ArtifactState.APPROVED
+            session.add(
+                ProductionApprovalORM(
+                    project_id=project.id,
+                    gate=ApprovalGate.WORLD,
+                    artifact_id=artifact.id,
+                    artifact_hash=artifact.content_hash,
+                    decision=ApprovalDecision.APPROVED,
+                    notes=(
+                        "World review skipped by workflow; generated cast and visual "
+                        "assets were locked automatically."
+                    ),
+                    decided_by=project.owner_id,
+                )
+            )
 
     async def _create_world(
         self,
@@ -3613,14 +3744,17 @@ class CinematicProductionService:
         session: AsyncSession,
         project_id: UUID,
         owner_id: str,
+        *,
+        for_update: bool = False,
     ) -> ProjectORM:
-        result = await session.execute(
-            select(ProjectORM).where(
-                ProjectORM.id == project_id,
-                ProjectORM.owner_id == owner_id,
-                ProjectORM.deleted_at.is_(None),
-            )
+        statement = select(ProjectORM).where(
+            ProjectORM.id == project_id,
+            ProjectORM.owner_id == owner_id,
+            ProjectORM.deleted_at.is_(None),
         )
+        if for_update:
+            statement = statement.with_for_update()
+        result = await session.execute(statement)
         project = result.scalar_one_or_none()
         if not project:
             raise AppError(

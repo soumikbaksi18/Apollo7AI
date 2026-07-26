@@ -254,7 +254,11 @@ class CinematicVideoServiceCompiler:
             screenplay_scenes.append(
                 {
                     "title": shot.title,
-                    "dialogue": beat.dialogue if beat else [],
+                    "dialogue": (
+                        [item.model_dump(mode="json") for item in beat.dialogue]
+                        if beat
+                        else []
+                    ),
                     "narration": (
                         [{"id": f"narration_{shot.sequence}", "text": narration}]
                         if narration
