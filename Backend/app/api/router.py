@@ -2,6 +2,7 @@ from fastapi import APIRouter
 
 from app.api.v1 import (
     characters,
+    critic,
     director,
     production_bible,
     projects,
@@ -25,4 +26,5 @@ api_router.include_router(director.router)
 api_router.include_router(production_bible.router)
 api_router.include_router(video_gen_prompt.router)
 api_router.include_router(reviews.router)
+api_router.include_router(critic.router)
 api_router.include_router(webhooks.router)

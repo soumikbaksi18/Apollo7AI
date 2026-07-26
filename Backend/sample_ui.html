@@ -1,0 +1,250 @@
+<!doctype html>
+<!--
+  Critic Agent debug harness — docs/critic_agent.md §14.
+
+  THIS IS A DEBUG TOOL, NOT PRODUCT UI. It is deliberately standalone: no build step,
+  no framework, no auth, and zero dependency on the Production Genome frontend.
+  Open it directly in a browser (file:// is fine) and point it at a running backend.
+
+  No secrets live here. The OpenRouter key and the TRIBE URL are backend-only —
+  if you ever find yourself wanting to put either in this file, don't.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Critic Agent — Debug Harness</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --fg:#111; --mut:#666; --line:#ddd; --card:#fafafa; --accent:#3b5bdb; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#131315; --fg:#e8e8ea; --mut:#9a9aa2; --line:#2c2c31; --card:#1b1b1f; --accent:#8fa5ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; padding:24px; background:var(--bg); color:var(--fg);
+         font:14px/1.5 ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--mut);
+       margin:28px 0 10px; font-weight:600; }
+  .sub { color:var(--mut); margin:0 0 20px; }
+  .warn { background:#fff3cd; color:#664d03; border:1px solid #ffe69c; border-radius:6px;
+          padding:8px 12px; margin-bottom:20px; font-size:13px; }
+  @media (prefers-color-scheme: dark) { .warn { background:#3a2f05; color:#f2dea0; border-color:#5c4a10; } }
+  input, textarea, button, select {
+    font:inherit; color:inherit; background:var(--bg);
+    border:1px solid var(--line); border-radius:6px; padding:7px 10px;
+  }
+  textarea { width:100%; resize:vertical; min-height:64px; }
+  button { cursor:pointer; background:var(--card); }
+  button.primary { background:var(--accent); color:#fff; border-color:transparent; font-weight:600; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(290px,1fr)); gap:12px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:12px; background:var(--card); }
+  .card h3 { margin:0 0 6px; font-size:14px; display:flex; justify-content:space-between; gap:8px; }
+  .card p { margin:0; white-space:pre-wrap; }
+  .muted { color:var(--mut); font-size:12px; font-weight:400; }
+  .pill { display:inline-block; padding:1px 7px; border-radius:99px; font-size:11px;
+          border:1px solid var(--line); }
+  .pill.ok { border-color:#2f9e44; color:#2f9e44; }
+  .pill.bad { border-color:#e03131; color:#e03131; }
+  .bars { display:flex; align-items:flex-end; gap:2px; height:56px; margin-top:8px;
+          overflow-x:auto; padding-bottom:2px; }
+  .bar { flex:0 0 10px; background:var(--accent); border-radius:2px 2px 0 0; min-height:2px; opacity:.75; }
+  .bar.hi { opacity:1; outline:1px solid var(--fg); }
+  #log { font:12px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--mut);
+         white-space:pre-wrap; max-height:180px; overflow:auto; margin-top:8px; }
+  label { display:block; font-size:12px; color:var(--mut); margin-bottom:3px; }
+  .field { margin-bottom:10px; }
+</style>
+</head>
+<body>
+
+<h1>Critic Agent — Debug Harness</h1>
+<p class="sub">Standalone tester for <code>/api/personas</code> and <code>/api/critic-jobs</code>. Not product UI.</p>
+<div class="warn">Debug tool. No auth, no secrets. The OpenRouter key and TRIBE URL stay server-side.</div>
+
+<h2>Backend</h2>
+<div class="row">
+  <input id="base" value="http://localhost:8000" size="34">
+  <button onclick="loadPersonas()">Reload personas</button>
+</div>
+
+<h2>Personas</h2>
+<div class="field"><label>Name</label><input id="pname" placeholder="Gen-Z scroller" size="34"></div>
+<div class="field"><label>Instructions</label><textarea id="pprompt" placeholder="24yo TikTok editor. Hates slow intros. Judges the first 3 seconds harshly."></textarea></div>
+<button onclick="addPersona()">Add persona</button>
+<div class="grid" id="personas" style="margin-top:12px"></div>
+
+<h2>Video</h2>
+<div class="field"><label>Upload a file</label><input type="file" id="file" accept="video/*"></div>
+<div class="field"><label>…or paste a public URL</label><input id="url" placeholder="https://example.com/cut.mp4" size="46"></div>
+<button class="primary" id="submit" onclick="submitJob()">Run critique</button>
+<div id="log"></div>
+
+<h2>Predicted engagement <span class="muted">(model proxy — not ground truth)</span></h2>
+<div class="bars" id="bars"></div>
+
+<h2>Critiques</h2>
+<div class="grid" id="results"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const base = () => $('base').value.replace(/\/+$/, '');
+const selected = new Set();
+let personas = [], timer = null;
+
+function log(msg) {
+  $('log').textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+  $('log').scrollTop = $('log').scrollHeight;
+}
+
+async function api(path, opts) {
+  const res = await fetch(base() + path, opts);
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`${res.status} ${body.slice(0, 300)}`);
+  }
+  return res.status === 204 ? null : res.json();
+}
+
+async function loadPersonas() {
+  try {
+    personas = await api('/api/personas');
+    renderPersonas();
+    log(`Loaded ${personas.length} persona(s).`);
+  } catch (e) { log('Load failed: ' + e.message); }
+}
+
+function renderPersonas() {
+  $('personas').innerHTML = '';
+  for (const p of personas) {
+    const card = document.createElement('div');
+    card.className = 'card';
+    const on = selected.has(p.id);
+    card.innerHTML = `<h3>${escapeHtml(p.name)}
+      <span class="pill ${on ? 'ok' : ''}">${on ? 'selected' : 'off'}</span></h3>
+      <p class="muted">${escapeHtml(p.system_prompt)}</p>`;
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.style.marginTop = '8px';
+    const toggle = document.createElement('button');
+    toggle.textContent = on ? 'Deselect' : 'Select';
+    toggle.onclick = () => { on ? selected.delete(p.id) : selected.add(p.id); renderPersonas(); };
+    const del = document.createElement('button');
+    del.textContent = 'Delete';
+    del.onclick = async () => {
+      try {
+        await api('/api/personas/' + p.id, { method: 'DELETE' });
+        selected.delete(p.id);
+        loadPersonas();
+      } catch (e) { log('Delete failed: ' + e.message); }
+    };
+    row.append(toggle, del);
+    card.append(row);
+    $('personas').append(card);
+  }
+}
+
+async function addPersona() {
+  const name = $('pname').value.trim(), system_prompt = $('pprompt').value.trim();
+  if (!name || !system_prompt) return log('Name and instructions are both required.');
+  try {
+    const p = await api('/api/personas', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name, system_prompt }),
+    });
+    selected.add(p.id);
+    $('pname').value = ''; $('pprompt').value = '';
+    await loadPersonas();
+  } catch (e) { log('Create failed: ' + e.message); }
+}
+
+async function submitJob() {
+  if (!selected.size) return log('Select at least one persona.');
+  const file = $('file').files[0], url = $('url').value.trim();
+  if (!file && !url) return log('Pick a video file or paste a URL.');
+
+  $('submit').disabled = true;
+  $('bars').innerHTML = ''; $('results').innerHTML = '';
+  try {
+    let opts;
+    if (file) {
+      const fd = new FormData();
+      fd.append('video', file);
+      for (const id of selected) fd.append('persona_ids', id);
+      opts = { method: 'POST', body: fd };
+    } else {
+      opts = {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ video_url: url, persona_ids: [...selected] }),
+      };
+    }
+    const { job_id } = await api('/api/critic-jobs', opts);
+    log('Job ' + job_id);
+    poll(job_id);
+  } catch (e) {
+    log('Submit failed: ' + e.message);
+    $('submit').disabled = false;
+  }
+}
+
+function poll(jobId) {
+  clearInterval(timer);
+  timer = setInterval(async () => {
+    try {
+      // /results carries status too, so one poll covers both — partial results included.
+      const data = await api(`/api/critic-jobs/${jobId}/results`);
+      log(`status=${data.status} tribe=${data.tribe_status ?? '-'} results=${data.results.length}`);
+      (data.warnings || []).forEach((w) => log('warn: ' + w));
+      renderBars(data.segments || [], data.results || []);
+      renderResults(data.results || []);
+      if (data.status === 'COMPLETED' || data.status === 'FAILED') {
+        clearInterval(timer);
+        $('submit').disabled = false;
+        if (data.error_message) log('error: ' + data.error_message);
+      }
+    } catch (e) {
+      log('Poll failed: ' + e.message);
+      clearInterval(timer);
+      $('submit').disabled = false;
+    }
+  }, 3000);
+}
+
+function renderBars(segments, results) {
+  const hot = new Set(results.flatMap((r) => r.highlighted_segments || []));
+  $('bars').innerHTML = segments.length ? '' : '<span class="muted">No engagement curve for this job.</span>';
+  for (const s of segments) {
+    const bar = document.createElement('div');
+    bar.className = 'bar' + (hot.has(s.index) ? ' hi' : '');
+    bar.style.height = Math.max(2, s.engagement_score * 56) + 'px';
+    bar.title = `#${s.index} ${s.start_s.toFixed(1)}s–${s.end_s.toFixed(1)}s = ${s.engagement_score.toFixed(2)}`;
+    $('bars').append(bar);
+  }
+}
+
+function renderResults(results) {
+  $('results').innerHTML = '';
+  for (const r of results) {
+    const ok = r.status !== 'FAILED';
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML = `<h3>${escapeHtml(r.persona_name || r.persona_id)}
+      <span class="pill ${ok ? 'ok' : 'bad'}">${ok ? r.model || 'ok' : 'failed'}</span></h3>
+      <p>${escapeHtml(ok ? r.critique_text : r.error_message || 'failed')}</p>
+      ${r.highlighted_segments?.length ? `<p class="muted" style="margin-top:6px">segments: ${r.highlighted_segments.join(', ')}</p>` : ''}`;
+    $('results').append(card);
+  }
+}
+
+function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+loadPersonas();
+</script>
+</body>
+</html>

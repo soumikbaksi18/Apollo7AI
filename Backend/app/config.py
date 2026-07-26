@@ -54,6 +54,21 @@ class Settings(BaseSettings):
     openai_screenplay_model: str = "gpt-4o"
     openai_transcription_model: str = "whisper-1"
 
+    # Critic agent — persona critiques (OpenRouter VLM) + TRIBE engagement proxy
+    openrouter_api_key: str | None = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    critic_vlm_model: str = "nvidia/nemotron-nano-12b-v2-vl:free"
+    critic_vlm_max_attempts: int = 3
+    tribe_base_url: str = "https://188pp6dxt4j5iu-8000.proxy.runpod.net"
+    tribe_poll_interval_seconds: float = 5.0
+    tribe_timeout_seconds: int = 600
+    critic_frame_interval_seconds: float = 3.0
+    critic_max_frames: int = 10
+    critic_scratch_path: str = "./storage/critic"
+    critic_scratch_ttl_seconds: int = 21600  # ~6h, matches TRIBE's own cleanup window
+    critic_jobs_per_minute: int = 5
+    ffmpeg_path: str = "ffmpeg"
+
     object_storage_endpoint: str | None = None
     object_storage_bucket: str = "orpheus-assets"
     object_storage_access_key: str | None = None

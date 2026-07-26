@@ -7,3 +7,8 @@ venv/
 *.egg-info/
 dist/
 build/
+
+# keep cache/*.json (voices.json), drop the generated pcm blobs
+audio/cache/*
+!audio/cache/*.json
+audio/out/

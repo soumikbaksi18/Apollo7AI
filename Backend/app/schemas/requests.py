@@ -105,3 +105,17 @@ class HumanDirectorOverrideRequest(BaseModel):
 class ExportCreateRequest(BaseModel):
     format: str = "audio"
     language: str = "en"
+
+
+class PersonaCreateRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=255, description="e.g. 'Gen-Z scroller'")
+    system_prompt: str = Field(
+        ..., min_length=1, description="Free-text viewer archetype instructions"
+    )
+    avatar_url: str | None = None
+
+
+class PersonaUpdateRequest(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    system_prompt: str | None = Field(default=None, min_length=1)
+    avatar_url: str | None = None

@@ -168,6 +168,40 @@ class CriticReviewORM(TimestampMixin, Base):
     payload: Mapped[dict] = mapped_column(JSONB)
 
 
+class PersonaORM(TimestampMixin, Base):
+    __tablename__ = "personas"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    name: Mapped[str] = mapped_column(String(255))
+    system_prompt: Mapped[str] = mapped_column(Text)
+    avatar_url: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CriticJobORM(TimestampMixin, Base):
+    __tablename__ = "critic_jobs"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    video_source: Mapped[str] = mapped_column(String(16))
+    video_ref: Mapped[str] = mapped_column(String(2048))
+    persona_ids: Mapped[list] = mapped_column(JSONB, default=list)
+    status: Mapped[str] = mapped_column(String(32), default="PENDING", index=True)
+    tribe_job_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    tribe_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    segments: Mapped[list] = mapped_column(JSONB, default=list)
+    warnings: Mapped[list] = mapped_column(JSONB, default=list)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class CriticJobResultORM(TimestampMixin, Base):
+    __tablename__ = "critic_job_results"
+
+    id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    job_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), index=True)
+    persona_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), index=True)
+    payload: Mapped[dict] = mapped_column(JSONB)
+
+
 class RevisionJobORM(TimestampMixin, Base):
     __tablename__ = "revision_jobs"
 
