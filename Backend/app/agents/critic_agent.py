@@ -31,6 +31,13 @@ PROMPT_VERSION = "critic_agent_v1"
 RETRYABLE_STATUS = {408, 409, 425, 429, 500, 502, 503, 504}
 _TIMESTAMP_RE = re.compile(r"\b(\d{1,2}):([0-5]\d)\b")
 _SEGMENT_REF_RE = re.compile(r"#(\d{1,3})\b")
+# Split after .!? on whitespace OR directly before a capital — the model frequently
+# drops the space ("...segment.Those rainbow blurs..."), which glues sentences together.
+# ponytail: naive splitter. It will also cut "U.S. Army"; abbreviations don't show up
+# in critique prose, so swap for a real segmenter only if that stops being true.
+_SENTENCE_RE = re.compile(r"(?<=[.!?])(?:\s+|(?=[A-Z]))")
+_BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s*")
+CRITIQUE_LINES = 4
 
 
 @dataclass
@@ -134,6 +141,18 @@ def build_messages(
     ]
 
 
+def to_lines(text: str, limit: int = CRITIQUE_LINES) -> str:
+    """Trim a critique to `limit` lines, one sentence each.
+
+    The prompt asks for this, but the model reliably answers with one paragraph,
+    so the shape is enforced here rather than hoped for.
+    """
+    lines = [_BULLET_RE.sub("", line).strip() for line in text.splitlines() if line.strip()]
+    if len(lines) < 2:
+        lines = [s.strip() for s in _SENTENCE_RE.split(text.strip()) if s.strip()]
+    return "\n".join(lines[:limit])
+
+
 def extract_highlighted_segments(text: str, segments: list[Segment]) -> list[int]:
     """Segments the critique explicitly calls out, via `m:ss` or `#index` references."""
     if not segments:
@@ -182,9 +201,11 @@ class CriticAgent:
             return self._mock(persona_name, frames, segments)
 
         self._breaker.check()
-        text, reasoning_details, model = await self._call_openrouter(messages)
+        raw, reasoning_details, model = await self._call_openrouter(messages)
+        text = to_lines(raw)
         return CritiqueOutput(
             critique_text=text,
+            # Highlight from the trimmed text so the curve marks only what's shown.
             highlighted_segments=extract_highlighted_segments(text, segments),
             reasoning_details=reasoning_details,
             model=model,

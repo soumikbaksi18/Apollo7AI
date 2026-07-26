@@ -13,6 +13,9 @@ python-multipart==0.0.20
 greenlet==3.1.1
 openai==1.58.1
 numpy==2.2.1
+# Ships a per-platform ffmpeg binary — keeps critic frame extraction pip-installable.
+# Bundles ffmpeg only (no ffprobe), so duration is read from ffmpeg's own output.
+imageio-ffmpeg==0.6.0
 databricks-sdk>=0.89.0
 python-docx==1.1.2
 pypdf==5.1.0

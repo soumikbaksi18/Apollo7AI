@@ -7,11 +7,16 @@ from app.agents.critic_agent import (
     NoFramesError,
     build_messages,
     extract_highlighted_segments,
+    to_lines,
 )
 from app.agents.prompts.critic_prompts import build_system_prompt, format_timestamp
 from app.domain.critic import Frame, Segment
 from app.integrations.tribe import parse_npz
-from app.services.critic_service import attach_keyframes, plan_frame_timestamps
+from app.services.critic_service import (
+    attach_keyframes,
+    parse_duration,
+    plan_frame_timestamps,
+)
 
 
 def _npz(preds, segments):
@@ -46,6 +51,62 @@ def test_parse_npz_missing_arrays_degrades():
     np.savez(buf, something_else=np.zeros(3))
     segments, warning = parse_npz(buf.getvalue())
     assert segments is None and "missing" in warning
+
+
+def test_parse_duration_from_ffmpeg_banner():
+    stderr = (
+        "Input #0, mov,mp4,m4a,3gp,3g2,mj2, from 'cut.mp4':\n"
+        "  Duration: 00:01:30.05, start: 0.000000, bitrate: 1201 kb/s\n"
+        "  Stream #0:0: Video: h264, yuv420p, 640x360, 24 fps\n"
+    )
+    assert parse_duration(stderr) == 90.05  # 1m30.05s
+
+
+def test_parse_duration_handles_hours():
+    assert parse_duration("  Duration: 02:01:30.00, start: 0.0\n") == 7290.0
+
+
+def test_parse_duration_returns_none_when_absent():
+    """No duration line (e.g. a live stream) — sampling degrades to fixed interval."""
+    assert parse_duration("cut.mp4: Invalid data found when processing input\n") is None
+
+
+async def test_tribe_failure_surfaces_the_server_error_message():
+    """A bare 'FAILED' is undiagnosable — /status's error_message must reach the job."""
+    import httpx
+
+    from app.integrations.tribe import TribeClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/analyze-url"):
+            return httpx.Response(200, json={"job_id": "job-1", "status": "PENDING"})
+        return httpx.Response(
+            200,
+            json={
+                "job_id": "job-1",
+                "status": "FAILED",
+                "error_message": "Can't load the model for 'facebook/vjepa2-vitg-fpc64-256'.",
+            },
+        )
+
+    client = TribeClient()
+    transport = httpx.MockTransport(handler)
+    real = httpx.AsyncClient
+
+    def patched(*args, **kwargs):
+        kwargs["transport"] = transport
+        return real(*args, **kwargs)
+
+    httpx.AsyncClient = patched
+    try:
+        outcome = await client.analyze(video_url="https://example.com/v.mp4")
+    finally:
+        httpx.AsyncClient = real
+
+    assert outcome.status == "FAILED"
+    assert outcome.segments is None
+    assert "vjepa2" in outcome.warning
+    assert "proceeding VLM-only" in outcome.warning
 
 
 def test_frame_plan_uses_fixed_interval_when_under_the_cap():
@@ -153,6 +214,47 @@ def test_build_messages_refuses_when_no_frame_is_readable():
             frames=[Frame(timestamp_s=0, path="does-not-exist.jpg")],
             segments=[Segment(index=0, start_s=0, end_s=3, engagement_score=0.5)],
         )
+
+
+def test_to_lines_splits_a_paragraph_into_four():
+    """The model answers with one paragraph despite the prompt — enforce the shape."""
+    text = "One thing. Two thing! Three thing? Four thing. Five thing. Six thing."
+    assert to_lines(text).splitlines() == [
+        "One thing.",
+        "Two thing!",
+        "Three thing?",
+        "Four thing.",
+    ]
+
+
+def test_to_lines_splits_sentences_glued_without_a_space():
+    """Observed live: the model drops the space after a period."""
+    text = "Opens strong.Then it sags at 0:27.The reveal lands.But the ending rushes."
+    assert to_lines(text).splitlines() == [
+        "Opens strong.",
+        "Then it sags at 0:27.",
+        "The reveal lands.",
+        "But the ending rushes.",
+    ]
+
+
+def test_to_lines_does_not_split_decimals():
+    assert to_lines("Runtime is 1.5 minutes long.") == "Runtime is 1.5 minutes long."
+
+
+def test_to_lines_keeps_existing_lines_and_strips_bullets():
+    text = "- First point\n2. Second point\n\n* Third point\nFourth\nFifth"
+    assert to_lines(text).splitlines() == [
+        "First point",
+        "Second point",
+        "Third point",
+        "Fourth",
+    ]
+
+
+def test_to_lines_does_not_pad_when_short():
+    assert to_lines("Only one sentence.") == "Only one sentence."
+    assert to_lines("") == ""
 
 
 def test_format_timestamp():

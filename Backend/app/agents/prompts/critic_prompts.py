@@ -13,8 +13,9 @@ each labeled with its approximate timestamp.
 {engagement_block}
 Write a critique of this video from your persona's point of view.
 Be specific: reference timestamps/segments where relevant.
-Keep it under 200 words. Do not break character. Do not narrate that you
-are an AI or that you were given a curve — just critique the video."""
+Reply with exactly 4 lines, one short sentence each, no bullets or numbering.
+Do not break character. Do not narrate that you are an AI or that you were
+given a curve — just critique the video."""
 
 ENGAGEMENT_BLOCK = """You are also given a predicted-engagement curve for this video (0=low, 1=high),
 per segment. Treat it as a hint about pacing, not a verdict.

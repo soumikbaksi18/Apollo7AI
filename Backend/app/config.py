@@ -67,7 +67,9 @@ class Settings(BaseSettings):
     critic_scratch_path: str = "./storage/critic"
     critic_scratch_ttl_seconds: int = 21600  # ~6h, matches TRIBE's own cleanup window
     critic_jobs_per_minute: int = 5
-    ffmpeg_path: str = "ffmpeg"
+    # Empty = use the binary bundled by imageio-ffmpeg. Set only to override with
+    # a system ffmpeg (e.g. one built with codecs the bundled build lacks).
+    ffmpeg_path: str | None = None
 
     object_storage_endpoint: str | None = None
     object_storage_bucket: str = "orpheus-assets"

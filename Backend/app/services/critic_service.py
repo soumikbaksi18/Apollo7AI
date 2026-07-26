@@ -17,6 +17,7 @@ import re
 import shutil
 import time
 from datetime import datetime, timezone
+from functools import lru_cache
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -39,7 +40,7 @@ from app.models.orm import CriticJobORM, CriticJobResultORM, PersonaORM
 
 logger = logging.getLogger(__name__)
 
-_DURATION_RE = re.compile(r"([\d.]+)")
+_DURATION_RE = re.compile(r"Duration:\s*(\d+):(\d{2}):(\d{2}(?:\.\d+)?)")
 
 
 def _now() -> datetime:
@@ -81,33 +82,49 @@ def plan_frame_timestamps(
     return duration_s / count, count
 
 
-def ffprobe_path() -> str:
-    """ffprobe sits beside ffmpeg. Keep the suffix so an absolute .exe stays executable."""
-    ffmpeg = Path(settings.ffmpeg_path)
-    if ffmpeg.parent in (Path("."), Path("")):
-        return "ffprobe"
-    return str(ffmpeg.with_name(f"ffprobe{ffmpeg.suffix}"))
+@lru_cache(maxsize=1)
+def ffmpeg_binary() -> str:
+    """FFMPEG_PATH if set, else the binary imageio-ffmpeg ships, else whatever's on PATH."""
+    if settings.ffmpeg_path:
+        return settings.ffmpeg_path
+    try:
+        import imageio_ffmpeg
+
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except (ImportError, RuntimeError) as exc:
+        logger.warning("imageio-ffmpeg unavailable (%s); falling back to PATH", exc)
+        return "ffmpeg"
+
+
+def parse_duration(ffmpeg_stderr: str) -> float | None:
+    """Pull `Duration: 00:01:30.00` out of ffmpeg's banner. None if it isn't there."""
+    match = _DURATION_RE.search(ffmpeg_stderr)
+    if not match:
+        return None
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
 
 async def _probe_duration(video_ref: str) -> float | None:
-    """ffprobe the duration. None is fine — sampling degrades to fixed interval."""
-    ffprobe = ffprobe_path()
+    """Duration via ffmpeg itself — imageio-ffmpeg bundles no ffprobe.
+
+    `-i` with no output makes ffmpeg print the header and exit non-zero; that's the
+    expected path, so the exit code is ignored. None is fine — sampling then
+    degrades to a plain fixed interval.
+    """
     try:
         proc = await asyncio.create_subprocess_exec(
-            ffprobe,
-            "-v", "error",
-            "-show_entries", "format=duration",
-            "-of", "default=noprint_wrappers=1:nokey=1",
-            video_ref,
-            stdout=asyncio.subprocess.PIPE,
+            ffmpeg_binary(),
+            "-hide_banner",
+            "-i", video_ref,
+            stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
-        stdout, _ = await proc.communicate()
-    except (OSError, ValueError) as exc:
-        logger.warning("ffprobe unavailable (%s); falling back to fixed-interval sampling", exc)
+        _, stderr = await proc.communicate()
+    except OSError as exc:
+        logger.warning("ffmpeg unavailable (%s); falling back to fixed-interval sampling", exc)
         return None
-    match = _DURATION_RE.search(stdout.decode(errors="ignore"))
-    return float(match.group(1)) if match else None
+    return parse_duration(stderr.decode(errors="ignore"))
 
 
 async def extract_frames(video_ref: str, out_dir: Path) -> list[Frame]:
@@ -120,7 +137,7 @@ async def extract_frames(video_ref: str, out_dir: Path) -> list[Frame]:
     pattern = str(out_dir / "frame_%03d.jpg")
     try:
         proc = await asyncio.create_subprocess_exec(
-            settings.ffmpeg_path,
+            ffmpeg_binary(),
             "-y",
             "-i", video_ref,
             "-vf", f"fps=1/{step:.4f}",
@@ -135,8 +152,9 @@ async def extract_frames(video_ref: str, out_dir: Path) -> list[Frame]:
         raise AppError(
             code="FFMPEG_NOT_FOUND",
             message=(
-                f"ffmpeg not found at '{settings.ffmpeg_path}'. Install it or set "
-                f"FFMPEG_PATH — the critic cannot sample frames without it."
+                f"ffmpeg not found at '{ffmpeg_binary()}'. Run "
+                f"`pip install -r requirements.txt` (imageio-ffmpeg bundles one) or "
+                f"set FFMPEG_PATH — the critic cannot sample frames without it."
             ),
             status_code=503,
         ) from exc

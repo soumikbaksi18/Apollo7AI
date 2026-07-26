@@ -86,7 +86,9 @@ async def update_persona(
     )
 
 
-@router.delete("/personas/{persona_id}", status_code=204)
+# response_model=None: the `-> None` annotation would otherwise be inferred as a
+# response model, which FastAPI rejects on a bodiless 204.
+@router.delete("/personas/{persona_id}", status_code=204, response_model=None)
 async def delete_persona(
     persona_id: UUID, session: AsyncSession = Depends(get_db)
 ) -> None:

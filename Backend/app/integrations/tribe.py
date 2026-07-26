@@ -129,10 +129,11 @@ class TribeClient:
         response.raise_for_status()
         return response.json()["job_id"]
 
-    async def get_status(self, client: httpx.AsyncClient, job_id: str) -> str:
+    async def get_status(self, client: httpx.AsyncClient, job_id: str) -> dict:
+        """Full status body — `error_message` is the only clue when a job FAILS."""
         response = await client.get(f"{self.base_url}/api/v1/jobs/{job_id}/status")
         response.raise_for_status()
-        return str(response.json().get("status") or "PENDING")
+        return response.json()
 
     async def download_result(self, client: httpx.AsyncClient, job_id: str) -> bytes:
         response = await client.get(f"{self.base_url}/api/v1/jobs/{job_id}/result")
@@ -164,6 +165,7 @@ class TribeClient:
                     asyncio.get_running_loop().time() + settings.tribe_timeout_seconds
                 )
                 last = "PENDING"
+                detail = None
                 while True:
                     if asyncio.get_running_loop().time() > deadline:
                         return TribeOutcome(
@@ -174,7 +176,9 @@ class TribeClient:
                                 f"{settings.tribe_timeout_seconds}s; proceeding VLM-only."
                             ),
                         )
-                    status = await self.get_status(client, job_id)
+                    body = await self.get_status(client, job_id)
+                    status = str(body.get("status") or "PENDING")
+                    detail = body.get("error_message")
                     if status != last:
                         last = status
                         if on_state:
@@ -184,10 +188,12 @@ class TribeClient:
                     await asyncio.sleep(settings.tribe_poll_interval_seconds)
 
                 if last != "COMPLETED":
+                    reason = f": {detail}" if detail else ""
+                    logger.warning("TRIBE job %s ended %s%s", job_id, last, reason)
                     return TribeOutcome(
                         status="FAILED",
                         job_id=job_id,
-                        warning=f"TRIBE job {job_id} ended {last}; proceeding VLM-only.",
+                        warning=f"TRIBE job {job_id} ended {last}{reason}; proceeding VLM-only.",
                     )
 
                 # ~6h TTL on the result file — download immediately, never defer.
