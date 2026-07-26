@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.security import get_current_user_id
-from app.domain.production import ApprovalGate
+from app.domain.production import ApprovalDecision, ApprovalGate
 from app.integrations.media_service.cinematic_providers import (
     ProviderCapability,
     cinematic_provider_registry,
@@ -27,7 +27,10 @@ from app.schemas.production import (
     ProviderAssetRevisionRequest,
 )
 from app.services.cinematic_service import cinematic_production_service
-from app.workers.story_tasks import enqueue_cinematic_orchestration
+from app.workers.story_tasks import (
+    enqueue_cinematic_gate_approval,
+    enqueue_cinematic_orchestration,
+)
 
 router = APIRouter(prefix="/v1/cinematic", tags=["cinematic production"])
 OwnerId = Annotated[str, Depends(get_current_user_id)]
@@ -124,6 +127,31 @@ async def decide_production_gate(
     owner_id: OwnerId,
     session: DbSession,
 ) -> ProductionCommandResponse:
+    if data.decision == ApprovalDecision.APPROVED:
+        project, task_id = await cinematic_production_service.queue_gate_approval(
+            session,
+            project_id,
+            owner_id,
+            gate,
+            notes=data.notes,
+            artifact_ids=data.artifact_ids,
+        )
+        await session.commit()
+        await enqueue_cinematic_gate_approval(
+            str(task_id),
+            str(project.id),
+            str(owner_id),
+            gate.value,
+            data.notes,
+            [str(artifact_id) for artifact_id in (data.artifact_ids or [])],
+        )
+        return ProductionCommandResponse(
+            project=project,
+            message=(
+                f"{gate.value.replace('_', ' ').title()} approval is processing."
+            ),
+        )
+
     project = await cinematic_production_service.decide_gate(
         session,
         project_id,

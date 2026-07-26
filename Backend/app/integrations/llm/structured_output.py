@@ -22,6 +22,13 @@ class LLMResult(BaseModel):
     usage: LLMUsage
 
 
+def _sampling_parameters(model: str) -> dict[str, float]:
+    """Reasoning models only accept their default sampling temperature."""
+    if model.startswith(("gpt-5", "o")):
+        return {}
+    return {"temperature": 0.4}
+
+
 async def complete_structured(
     *,
     system_prompt: str,
@@ -40,7 +47,7 @@ async def complete_structured(
             {"role": "user", "content": user_prompt},
         ],
         response_format=output_model,
-        temperature=0.4,
+        **_sampling_parameters(model_name),
     )
 
     latency_ms = int((time.monotonic() - start) * 1000)
@@ -76,7 +83,7 @@ async def complete_json(
             {"role": "user", "content": user_prompt},
         ],
         response_format={"type": "json_object"},
-        temperature=0.4,
+        **_sampling_parameters(model_name),
     )
 
     content = response.choices[0].message.content or "{}"

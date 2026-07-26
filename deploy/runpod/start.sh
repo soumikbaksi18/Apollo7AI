@@ -61,6 +61,7 @@ start-stop-daemon --start --background --make-pidfile \
     --chdir "$root_dir/Backend" \
     --startas /usr/bin/env \
     --output "$log_dir/backend.log" -- \
+    APP_ENV=production \
     OPENAI_API_KEY="$openai_api_key" \
     CINEMATIC_MEDIA_MODE=openai \
     CINEMATIC_VIDEO_PROVIDER=sora_2_pro \
@@ -74,6 +75,7 @@ start-stop-daemon --start --background --make-pidfile \
     --chdir "$root_dir/Backend" \
     --startas /usr/bin/env \
     --output "$log_dir/worker.log" -- \
+    APP_ENV=production \
     OPENAI_API_KEY="$openai_api_key" \
     CINEMATIC_MEDIA_MODE=openai \
     CINEMATIC_VIDEO_PROVIDER=sora_2_pro \

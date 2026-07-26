@@ -1,9 +1,15 @@
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
 import pytest
 from app.agents.cinematic_director import CinematicDirector
 from app.domain.production import (
+    ApprovalGate,
     CinematicProjectCreate,
     CinematicScript,
     CreativeBrief,
+    ProductionStage,
 )
 from app.services.cinematic_service import CinematicProductionService
 from pydantic import ValidationError
@@ -53,6 +59,53 @@ def test_draft_script_produces_timed_five_shot_structure() -> None:
     assert sum(beat.duration_seconds for beat in script.beats) == 30
     assert all(beat.duration_seconds <= 12 for beat in script.beats)
     assert script.continuity_facts
+
+
+def test_cinematic_script_dialogue_has_strict_openai_schema() -> None:
+    schema = CinematicScript.model_json_schema()
+    dialogue_schema = schema["$defs"]["ScriptBeat"]["properties"]["dialogue"]
+    turn_schema = schema["$defs"][dialogue_schema["items"]["$ref"].split("/")[-1]]
+
+    assert set(turn_schema["required"]) == {"speaker", "text"}
+    assert set(turn_schema["properties"]) == {"speaker", "text"}
+    assert "additionalProperties" not in turn_schema
+
+
+@pytest.mark.asyncio
+async def test_script_approval_skips_world_review(monkeypatch) -> None:
+    service = CinematicProductionService()
+    project = SimpleNamespace(
+        id=uuid4(),
+        owner_id="owner",
+        production_stage=ProductionStage.SCRIPT_REVIEW,
+        current_workflow_run_id=uuid4(),
+    )
+    create_world = AsyncMock()
+    approve_world = AsyncMock()
+    create_voices = AsyncMock()
+    record_event = Mock()
+    monkeypatch.setattr(
+        service,
+        "_artifact_payload",
+        AsyncMock(return_value={"title": "Approved script"}),
+    )
+    monkeypatch.setattr(service, "_create_world", create_world)
+    monkeypatch.setattr(service, "_approve_generated_world", approve_world)
+    monkeypatch.setattr(service, "_create_voices", create_voices)
+    monkeypatch.setattr(service, "_record_event", record_event)
+
+    await service._advance_after_gate(
+        AsyncMock(),
+        project,
+        ApprovalGate.SCRIPT,
+    )
+
+    create_world.assert_awaited_once()
+    approve_world.assert_awaited_once()
+    create_voices.assert_awaited_once()
+    assert project.production_stage == ProductionStage.VOICE_REVIEW
+    assert record_event.call_args.kwargs["from_stage"] == ProductionStage.SCRIPT_REVIEW
+    assert record_event.call_args.kwargs["to_stage"] == ProductionStage.VOICE_REVIEW
 
 
 def test_world_id_normalization_preserves_valid_stable_ids() -> None:

@@ -362,8 +362,7 @@ def test_story_to_downloadable_cinematic_master(tmp_path) -> None:
 
         expected_stages = {
             "brief": "script_review",
-            "script": "world_review",
-            "world": "voice_review",
+            "script": "voice_review",
             "voice": "storyboard_review",
             "storyboard": "final_cut_review",
         }
@@ -544,13 +543,21 @@ def test_world_revision_creates_a_new_asset_version() -> None:
         )
         assert response.status_code == 201, response.text
         project_id = response.json()["id"]
-        for gate in ("brief", "script"):
+        for gate in ("brief",):
             response = client.post(
                 f"/v1/cinematic/projects/{project_id}/gates/{gate}",
                 headers=headers,
                 json={"decision": "approved"},
             )
             assert response.status_code == 200, response.text
+
+        response = client.post(
+            f"/v1/cinematic/projects/{project_id}/gates/script",
+            headers=headers,
+            json={"decision": "approved"},
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["project"]["stage"] == "voice_review"
 
         location = next(
             item
@@ -572,7 +579,7 @@ def test_world_revision_creates_a_new_asset_version() -> None:
 
         assert response.status_code == 200, response.text
         revised_project = response.json()["project"]
-        assert revised_project["stage"] == "world_review"
+        assert revised_project["stage"] == "voice_review"
         revised = next(
             item
             for item in revised_project["artifacts"]
@@ -650,7 +657,7 @@ def test_service_backed_story_to_provider_master(
 
         for gate, expected_stage in (
             ("brief", "script_review"),
-            ("script", "world_review"),
+            ("script", "voice_review"),
         ):
             response = client.post(
                 f"/v1/cinematic/projects/{project_id}/gates/{gate}",
